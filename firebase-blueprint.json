@@ -1,0 +1,201 @@
+{
+  "entities": {
+    "Order": {
+      "title": "Order",
+      "description": "A customer order managed in TradeDesk AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "channel": { "type": "string", "enum": ["Direct", "Online Store", "Wholesale", "Freelance"] },
+        "status": { "type": "string", "enum": ["Pending", "Processing", "Shipped", "Delivered", "Cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["Unpaid", "Paid", "Refunded"] },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "skuId": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "orderDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "orderNumber",
+        "customerName",
+        "channel",
+        "status",
+        "paymentStatus",
+        "itemsSummary",
+        "quantity",
+        "totalAmount",
+        "orderDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "An invoice (income) or operating expense record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reference": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "type": { "type": "string", "enum": ["Income", "Expense"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Paid", "Pending", "Overdue"] },
+        "date": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "reference",
+        "type",
+        "category",
+        "counterparty",
+        "amount",
+        "status",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "A tracked SKU, product, or service capacity item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "stock": { "type": "number" },
+        "reorderPoint": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "sku",
+        "name",
+        "category",
+        "stock",
+        "reorderPoint",
+        "unitCost",
+        "unitPrice",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Business customer contact record isolated under owner path.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "company": { "type": "string", "maxLength": 120 },
+        "segment": { "type": "string", "enum": ["Retail", "Wholesale", "Retainer", "One-Time"] },
+        "totalSpent": { "type": "number" },
+        "ordersCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "segment", "totalSpent", "ordersCount", "createdAt", "updatedAt"]
+    },
+    "AiTrace": {
+      "title": "AiTrace",
+      "description": "Future AGI Protect evaluation and observability trace record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "traceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "enum": ["Assistant", "Guardrail Lab", "Order Review"] },
+        "engine": { "type": "string", "enum": ["future-agi-cloud", "local-rubric"] },
+        "verdict": { "type": "string", "enum": ["Passed", "Flagged", "Blocked"] },
+        "inputPreview": { "type": "string", "maxLength": 400 },
+        "outputPreview": { "type": "string", "maxLength": 400 },
+        "latencyMs": { "type": "number" },
+        "groundingScore": { "type": "number" },
+        "policyCount": { "type": "number" },
+        "failedRules": { "type": "array" },
+        "timestamp": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "traceId",
+        "source",
+        "engine",
+        "verdict",
+        "inputPreview",
+        "outputPreview",
+        "latencyMs",
+        "groundingScore",
+        "failedRules",
+        "timestamp",
+        "createdAt"
+      ]
+    },
+    "GuardrailPolicy": {
+      "title": "GuardrailPolicy",
+      "description": "Active Future AGI guardrail settings for the user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "piiMasking": { "type": "boolean" },
+        "toxicityFilter": { "type": "boolean" },
+        "promptInjectionShield": { "type": "boolean" },
+        "financialPromiseGuard": { "type": "boolean" },
+        "groundingThreshold": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "piiMasking",
+        "toxicityFilter",
+        "promptInjectionShield",
+        "financialPromiseGuard",
+        "groundingThreshold",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Owner-isolated smart orders."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Owner-isolated invoices and expenses."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Owner-isolated inventory SKUs."
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Owner-isolated customer records containing PII."
+    },
+    "/users/{userId}/aiTraces/{traceId}": {
+      "schema": { "$ref": "#/entities/AiTrace" },
+      "description": "Owner-isolated Future AGI evaluation and trace logs."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/GuardrailPolicy" },
+      "description": "Owner-isolated Future AGI guardrail policy configuration."
+    }
+  }
+}

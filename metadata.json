@@ -1,0 +1,6 @@
+{
+  "name": "TradeDesk AI",
+  "description": "Autonomous AI business operations agent for small businesses and freelancers with Future AGI guardrails, evaluation, and tracing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

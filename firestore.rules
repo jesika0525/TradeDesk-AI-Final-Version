@@ -1,0 +1,274 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId && request.auth.token.email_verified == true;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOrder(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'orderNumber', 'customerName', 'channel', 'status',
+          'paymentStatus', 'itemsSummary', 'quantity', 'totalAmount',
+          'orderDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderNumber', 'customerName', 'customerEmail', 'channel',
+          'status', 'paymentStatus', 'itemsSummary', 'skuId', 'quantity',
+          'totalAmount', 'orderDate', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 40
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isOptionalString(data, 'customerEmail', 160)
+        && data.channel in ['Direct', 'Online Store', 'Wholesale', 'Freelance']
+        && data.status in ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled']
+        && data.paymentStatus in ['Unpaid', 'Paid', 'Refunded']
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 300
+        && isOptionalString(data, 'skuId', 64)
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 100000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000
+        && data.orderDate is string && data.orderDate.size() >= 8 && data.orderDate.size() <= 32
+        && isOptionalString(data, 'notes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'reference', 'type', 'category', 'counterparty',
+          'amount', 'status', 'date', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'reference', 'type', 'category', 'counterparty',
+          'amount', 'status', 'date', 'dueDate', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 40
+        && data.type in ['Income', 'Expense']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 120
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && data.status in ['Paid', 'Pending', 'Overdue']
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 32
+        && isOptionalString(data, 'dueDate', 32)
+        && isOptionalString(data, 'notes', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'sku', 'name', 'category', 'stock',
+          'reorderPoint', 'unitCost', 'unitPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sku', 'name', 'category', 'supplier', 'stock',
+          'reorderPoint', 'unitCost', 'unitPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && isOptionalString(data, 'supplier', 120)
+        && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+        && data.reorderPoint is number && data.reorderPoint >= 0 && data.reorderPoint <= 1000000
+        && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 10000000
+        && data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'segment', 'totalSpent', 'ordersCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'email', 'company', 'segment',
+          'totalSpent', 'ordersCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptionalString(data, 'email', 160)
+        && isOptionalString(data, 'company', 120)
+        && data.segment in ['Retail', 'Wholesale', 'Retainer', 'One-Time']
+        && data.totalSpent is number && data.totalSpent >= 0 && data.totalSpent <= 100000000
+        && data.ordersCount is number && data.ordersCount >= 0 && data.ordersCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiTrace(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'traceId', 'source', 'engine', 'verdict',
+          'inputPreview', 'outputPreview', 'latencyMs', 'groundingScore',
+          'failedRules', 'timestamp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'traceId', 'source', 'engine', 'verdict',
+          'inputPreview', 'outputPreview', 'latencyMs', 'groundingScore',
+          'policyCount', 'failedRules', 'timestamp', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.traceId is string && data.traceId.size() >= 1 && data.traceId.size() <= 80
+        && data.source in ['Assistant', 'Guardrail Lab', 'Order Review']
+        && data.engine in ['future-agi-cloud', 'local-rubric']
+        && data.verdict in ['Passed', 'Flagged', 'Blocked']
+        && data.inputPreview is string && data.inputPreview.size() <= 400
+        && data.outputPreview is string && data.outputPreview.size() <= 400
+        && data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 120000
+        && data.groundingScore is number && data.groundingScore >= 0 && data.groundingScore <= 100
+        && (!('policyCount' in data) || (data.policyCount is number && data.policyCount >= 0 && data.policyCount <= 50))
+        && data.failedRules is list && data.failedRules.size() <= 20
+        && (data.failedRules.size() == 0 || data.failedRules[0] is string)
+        && data.timestamp is string && data.timestamp.size() >= 8 && data.timestamp.size() <= 48
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGuardrailPolicy(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'piiMasking', 'toxicityFilter', 'promptInjectionShield',
+          'financialPromiseGuard', 'groundingThreshold', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'piiMasking', 'toxicityFilter', 'promptInjectionShield',
+          'financialPromiseGuard', 'groundingThreshold', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.piiMasking is bool
+        && data.toxicityFilter is bool
+        && data.promptInjectionShield is bool
+        && data.financialPromiseGuard is bool
+        && data.groundingThreshold is number && data.groundingThreshold >= 0 && data.groundingThreshold <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/orders/{orderId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(orderId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(orderId)
+        && isValidOrder(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(orderId)
+        && isValidOrder(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentStatus', 'notes', 'customerName', 'customerEmail',
+          'itemsSummary', 'quantity', 'totalAmount', 'channel', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(orderId);
+    }
+
+    match /users/{userId}/transactions/{transactionId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(transactionId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(transactionId)
+        && isValidTransaction(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(transactionId)
+        && isValidTransaction(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'amount', 'category', 'counterparty', 'dueDate', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(transactionId);
+    }
+
+    match /users/{userId}/inventory/{itemId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(itemId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'stock', 'reorderPoint', 'unitCost', 'unitPrice', 'name', 'category', 'supplier', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/customers/{customerId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(customerId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(customerId)
+        && isValidCustomer(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(customerId)
+        && isValidCustomer(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'email', 'company', 'segment', 'totalSpent', 'ordersCount', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(customerId);
+    }
+
+    match /users/{userId}/aiTraces/{traceId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(traceId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(traceId)
+        && isValidAiTrace(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedOwner(userId) && isValidId(traceId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isVerifiedOwner(userId)
+        && settingId == 'guardrails'
+        && isValidGuardrailPolicy(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
