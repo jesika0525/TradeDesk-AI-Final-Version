@@ -130,6 +130,7 @@ export function AssistantView({
       const data = (await response.json()) as {
         reply?: string;
         trace?: AiTrace;
+        cloudNotice?: string | null;
         error?: string;
       };
 
@@ -151,12 +152,16 @@ export function AssistantView({
         await onRecordTrace(data.trace);
       }
 
+      const content = data.cloudNotice
+        ? `${data.reply || 'No response text returned.'}\n\nNote: ${data.cloudNotice}`
+        : data.reply || 'No response text returned.';
+
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          content: data.reply || 'No response text returned.',
+          content,
           trace: data.trace,
           timestamp: new Date().toISOString(),
         },
@@ -250,7 +255,7 @@ export function AssistantView({
                               : 'text-[#FBBF24]'
                         }`}
                       >
-                        Future AGI: {trace.verdict}
+                        Future AGI ({trace.engine === 'future-agi-cloud' ? 'Cloud' : 'Local rubric'}): {trace.verdict}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">

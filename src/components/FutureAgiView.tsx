@@ -261,6 +261,9 @@ export function FutureAgiView({
                   >
                     Verdict: {latestResult.verdict}
                   </span>
+                  <span className="text-xs font-mono text-[#8193AC]">
+                    ({latestResult.engine === 'future-agi-cloud' ? 'Live Cloud API' : 'Local fallback rubric'})
+                  </span>
                 </div>
                 <span className="font-mono text-xs text-[#8193AC] tabular-nums">
                   {latestResult.traceId} · {latestResult.latencyMs} ms · {latestResult.groundingScore}% grounded
