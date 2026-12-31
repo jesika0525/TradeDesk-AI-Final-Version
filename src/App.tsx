@@ -9,6 +9,7 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { InventoryView } from './components/InventoryView';
 import { AssistantView } from './components/AssistantView';
 import { FutureAgiView } from './components/FutureAgiView';
+import { InvoiceRecoveryView } from './components/InvoiceRecoveryView';
 import { useWorkspaceStore } from './lib/workspaceStore';
 import { getLowStockItems } from './utils/businessMetrics';
 import type { AppTab } from './types';
@@ -17,6 +18,7 @@ const VIEW_TITLES: Record<AppTab, string> = {
   overview: 'Overview',
   orders: 'Smart Orders',
   finance: 'Finance & Payments',
+  recovery: 'Invoice Recovery Agent',
   analytics: 'Analytics',
   inventory: 'Inventory',
   assistant: 'AI Assistant',
@@ -225,6 +227,14 @@ function TradeDeskShell() {
                   onDeleteTransaction={store.deleteTransaction}
                   createOpen={txModalOpen}
                   onSetCreateOpen={setTxModalOpen}
+                  onOpenRecovery={() => setActiveTab('recovery')}
+                />
+              )}
+
+              {activeTab === 'recovery' && (
+                <InvoiceRecoveryView
+                  transactions={store.transactions}
+                  hasCloudUser={Boolean(store.user)}
                 />
               )}
 

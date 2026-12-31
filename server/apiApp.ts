@@ -12,6 +12,13 @@ import type {
   GuardrailRuleResult,
   TraceSpan,
 } from '../src/types.js';
+import {
+  OMEGA_RECOVERY_AGENT_ID,
+  RECOVERY_STEP_IDS,
+  getInvoiceRecoveryService,
+  isValidRecoveryRunId,
+  type RecoveryStepId,
+} from './invoiceRecoveryAgent.js';
 
 const DEFAULT_FI_BASE_URL = 'https://api.futureagi.com';
 const GEMINI_MODEL = 'gemini-helium';
@@ -123,6 +130,39 @@ const AssistantRequestSchema = z.object({
       transactionsSummary: '',
       knownNumbers: [],
     }),
+});
+
+const RecoveryTransactionSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  reference: z.string().trim().min(1).max(80),
+  type: z.enum(['Income', 'Expense']),
+  category: z.string().trim().min(1).max(120),
+  counterparty: z.string().trim().min(1).max(180),
+  amount: z.number().finite().positive().max(1_000_000_000),
+  status: z.enum(['Paid', 'Pending', 'Overdue']),
+  date: z.string().trim().min(4).max(40),
+  dueDate: z.string().trim().max(40).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+const StartRecoveryRequestSchema = z.object({
+  transactions: z.array(RecoveryTransactionSchema).max(200),
+  referenceDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'referenceDate must be YYYY-MM-DD.')
+    .optional(),
+  waitForApproval: z.boolean().default(true),
+  interruptAfterStep: z.enum(RECOVERY_STEP_IDS).optional(),
+  sourceLabel: z.string().trim().max(120).optional(),
+});
+
+const ApproveRecoveryRequestSchema = z.object({
+  decisions: z
+    .record(z.string().max(120), z.enum(['pending', 'approved', 'rejected']))
+    .refine((val) => Object.keys(val).length <= 200, {
+      message: 'Too many approval decisions in one request.',
+    }),
+  note: z.string().max(400).optional(),
 });
 
 function makeTraceId(): string {
@@ -623,6 +663,146 @@ export function createApiApp(): express.Express {
   });
   app.post('/api/assistant', (req, res) => {
     void handleAssistantRequest(req, res);
+  });
+
+  // Future AGI Omega — TradeDesk Invoice Recovery Agent durable endpoints
+  app.get('/api/omega/recovery/status', async (_req, res) => {
+    try {
+      const service = getInvoiceRecoveryService();
+      const runs = await service.listRuns();
+      const fiCreds = getFutureAgiCredentials();
+      res.json({
+        omegaAvailable: true,
+        omegaCoreVersion: '1.17.3',
+        omegaSdkVersion: '1.17.3',
+        agentId: OMEGA_RECOVERY_AGENT_ID,
+        agentName: 'TradeDesk Invoice Recovery Agent',
+        storageLabel: service.storage.storageLabel,
+        storageEphemeral: service.storage.ephemeral,
+        runCount: runs.length,
+        guardrailNote:
+          'Omega durable execution runs locally via @future-agi/omega-core + @future-agi/omega-sdk. Follow-up draft screening uses TradeDesk local guardrail rubric (distinct from Future AGI Protect Cloud API).',
+        futureAgiGuardrailMode: fiCreds ? 'cloud' : 'local-fallback',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to read Omega recovery status.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/omega/recovery/runs', async (_req, res) => {
+    try {
+      const service = getInvoiceRecoveryService();
+      const runs = await service.listRuns();
+      res.json({
+        runs,
+        storageLabel: service.storage.storageLabel,
+        storageEphemeral: service.storage.ephemeral,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to list Omega recovery runs.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/omega/recovery/runs/:id', async (req, res) => {
+    const runId = String(req.params.id ?? '');
+    if (!isValidRecoveryRunId(runId)) {
+      res.status(400).json({ error: 'Invalid recovery run ID.' });
+      return;
+    }
+    try {
+      const service = getInvoiceRecoveryService();
+      const run = await service.getRun(runId);
+      if (!run) {
+        res.status(404).json({ error: `Recovery run "${runId}" not found.` });
+        return;
+      }
+      res.json({ run });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch recovery run.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/omega/recovery/runs', async (req, res) => {
+    const parsed = StartRecoveryRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          'Invalid invoice recovery run request.',
+      });
+      return;
+    }
+    try {
+      const service = getInvoiceRecoveryService();
+      const run = await service.startRun({
+        transactions: parsed.data.transactions,
+        referenceDate: parsed.data.referenceDate,
+        waitForApproval: parsed.data.waitForApproval,
+        interruptAfterStep: parsed.data.interruptAfterStep as RecoveryStepId | undefined,
+        sourceLabel: parsed.data.sourceLabel,
+      });
+      res.status(201).json({ run });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start invoice recovery run.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/omega/recovery/runs/:id/resume', async (req, res) => {
+    const runId = String(req.params.id ?? '');
+    if (!isValidRecoveryRunId(runId)) {
+      res.status(400).json({ error: 'Invalid recovery run ID.' });
+      return;
+    }
+    try {
+      const service = getInvoiceRecoveryService();
+      const existing = await service.getRun(runId);
+      if (!existing) {
+        res.status(404).json({ error: `Recovery run "${runId}" not found.` });
+        return;
+      }
+      const run = await service.resumeRun(runId);
+      res.json({ run });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to resume invoice recovery run.';
+      res.status(409).json({ error: msg });
+    }
+  });
+
+  app.post('/api/omega/recovery/runs/:id/approve', async (req, res) => {
+    const runId = String(req.params.id ?? '');
+    if (!isValidRecoveryRunId(runId)) {
+      res.status(400).json({ error: 'Invalid recovery run ID.' });
+      return;
+    }
+    const parsed = ApproveRecoveryRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          'Invalid approval decision payload.',
+      });
+      return;
+    }
+    try {
+      const service = getInvoiceRecoveryService();
+      const existing = await service.getRun(runId);
+      if (!existing) {
+        res.status(404).json({ error: `Recovery run "${runId}" not found.` });
+        return;
+      }
+      const run = await service.approveRun(runId, {
+        decisions: parsed.data.decisions,
+        note: parsed.data.note,
+      });
+      res.json({ run });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply approval decisions.';
+      res.status(409).json({ error: msg });
+    }
   });
 
   return app;

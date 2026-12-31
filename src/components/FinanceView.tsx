@@ -10,6 +10,7 @@ interface FinanceViewProps {
   onDeleteTransaction: (id: string) => Promise<void>;
   createOpen: boolean;
   onSetCreateOpen: (open: boolean) => void;
+  onOpenRecovery?: () => void;
 }
 
 export function FinanceView({
@@ -19,6 +20,7 @@ export function FinanceView({
   onDeleteTransaction,
   createOpen,
   onSetCreateOpen,
+  onOpenRecovery,
 }: FinanceViewProps) {
   const [typeFilter, setTypeFilter] = useState<'All' | TransactionType>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | TransactionStatus>('All');
@@ -126,21 +128,32 @@ export function FinanceView({
           ))}
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#172033] border border-[#222E42] rounded-md">
-          {(['All', 'Paid', 'Pending', 'Overdue'] as const).map((st) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-[#172033] border border-[#222E42] rounded-md">
+            {(['All', 'Paid', 'Pending', 'Overdue'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  statusFilter === st
+                    ? 'bg-[#111827] text-[#F1F5F9] border border-[#334155]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9] border border-transparent'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+          {onOpenRecovery && (
             <button
-              key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                statusFilter === st
-                  ? 'bg-[#111827] text-[#F1F5F9] border border-[#334155]'
-                  : 'text-[#94A3B8] hover:text-[#F1F5F9] border border-transparent'
-              }`}
+              onClick={onOpenRecovery}
+              className="px-3 py-2 text-xs font-medium text-[#60A5FA] bg-[#172554]/70 hover:bg-[#172554] border border-[#3B82F6]/30 rounded-md transition-colors whitespace-nowrap"
             >
-              {st}
+              Omega Recovery Agent
             </button>
-          ))}
+          )}
         </div>
       </div>
 
