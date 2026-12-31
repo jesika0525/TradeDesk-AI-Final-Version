@@ -270,5 +270,188 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }
+
+    function isOmegaRunStatus(status) {
+      return status in ['queued', 'running', 'paused', 'waiting_for_input', 'succeeded', 'failed', 'cancelled'];
+    }
+
+    function isOmegaPhase(phase) {
+      return phase in ['prepare', 'awaiting_approval', 'finalize', 'completed', 'interrupted', 'failed'];
+    }
+
+    function isValidOptionalNullableString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOmegaRun(data, userId, runId) {
+      return data.keys().hasAll([
+          'ownerId', 'runId', 'agentId', 'taskId', 'epochId', 'status', 'phase',
+          'referenceDate', 'sourceLabel', 'waitForApproval', 'revision',
+          'activeClaimId', 'activeClaimExpiresAt', 'runRecord', 'runView',
+          'omegaCreatedAt', 'omegaUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'runId', 'agentId', 'taskId', 'epochId', 'status', 'phase',
+          'referenceDate', 'sourceLabel', 'waitForApproval', 'revision',
+          'activeClaimId', 'activeClaimExpiresAt', 'runRecord', 'runView',
+          'error', 'omegaCreatedAt', 'omegaUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.runId is string && data.runId == runId && isValidId(data.runId)
+        && data.agentId is string && data.agentId.size() >= 1 && data.agentId.size() <= 120
+        && data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 160
+        && data.epochId is string && data.epochId.size() >= 1 && data.epochId.size() <= 160
+        && isOmegaRunStatus(data.status)
+        && isOmegaPhase(data.phase)
+        && data.referenceDate is string && data.referenceDate.size() >= 8 && data.referenceDate.size() <= 32
+        && data.sourceLabel is string && data.sourceLabel.size() <= 120
+        && data.waitForApproval is bool
+        && data.revision is int && data.revision >= 1 && data.revision <= 1000000
+        && (data.activeClaimId == null || (data.activeClaimId is string && data.activeClaimId.size() >= 1 && data.activeClaimId.size() <= 128))
+        && (data.activeClaimExpiresAt == null || (data.activeClaimExpiresAt is string && data.activeClaimExpiresAt.size() >= 8 && data.activeClaimExpiresAt.size() <= 64))
+        && data.runRecord is map
+        && data.runRecord.id == runId
+        && data.runView is map
+        && data.runView.runId == runId
+        && isValidOptionalNullableString(data, 'error', 1000)
+        && data.omegaCreatedAt is string && data.omegaCreatedAt.size() >= 8 && data.omegaCreatedAt.size() <= 64
+        && data.omegaUpdatedAt is string && data.omegaUpdatedAt.size() >= 8 && data.omegaUpdatedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOmegaCheckpoint(data, userId, runId, checkpointId) {
+      return data.keys().hasAll([
+          'ownerId', 'runId', 'checkpointId', 'status', 'reason', 'omegaCreatedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'runId', 'checkpointId', 'status', 'reason', 'metadata', 'omegaCreatedAt', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.runId is string && data.runId == runId
+        && data.checkpointId is string && data.checkpointId == checkpointId && isValidId(checkpointId)
+        && isOmegaRunStatus(data.status)
+        && data.reason is string && data.reason.size() <= 1000
+        && (!('metadata' in data) || data.metadata is map)
+        && data.omegaCreatedAt is string && data.omegaCreatedAt.size() >= 8 && data.omegaCreatedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOmegaJournalEntry(data, userId, runId, entryId) {
+      return data.keys().hasAll([
+          'ownerId', 'runId', 'protocol', 'recordId', 'taskId', 'epochId', 'stepId',
+          'idempotencyKey', 'stepKind', 'status', 'identityFingerprint', 'fingerprint',
+          'omegaCreatedAt', 'omegaUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'runId', 'protocol', 'recordId', 'taskId', 'epochId', 'stepId',
+          'idempotencyKey', 'stepKind', 'status', 'identityFingerprint', 'fingerprint',
+          'input', 'result', 'error', 'metadata', 'omegaCreatedAt', 'omegaUpdatedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.runId is string && data.runId == runId
+        && data.protocol == 'omega-durable-task-journal-record/v0'
+        && data.recordId is string && data.recordId.size() >= 1 && data.recordId.size() <= 128
+        && data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 160
+        && data.epochId is string && data.epochId.size() >= 1 && data.epochId.size() <= 160
+        && data.stepId is string && data.stepId.size() >= 1 && data.stepId.size() <= 120
+        && data.idempotencyKey is string && data.idempotencyKey == entryId && isValidId(entryId)
+        && data.stepKind in ['compute', 'activity', 'memory_write']
+        && data.status in ['started', 'succeeded', 'failed', 'compensated']
+        && data.identityFingerprint is string && data.identityFingerprint.size() >= 1 && data.identityFingerprint.size() <= 200
+        && data.fingerprint is string && data.fingerprint.size() >= 1 && data.fingerprint.size() <= 200
+        && isOptionalString(data, 'error', 1000)
+        && (!('metadata' in data) || data.metadata is map)
+        && data.omegaCreatedAt is string && data.omegaCreatedAt.size() >= 8 && data.omegaCreatedAt.size() <= 64
+        && data.omegaUpdatedAt is string && data.omegaUpdatedAt.size() >= 8 && data.omegaUpdatedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isLegalJournalTransition(oldStatus, newStatus) {
+      return oldStatus == newStatus
+        || (oldStatus == 'started' && (newStatus == 'succeeded' || newStatus == 'failed'))
+        || (oldStatus == 'succeeded' && newStatus == 'compensated');
+    }
+
+    match /users/{userId}/omegaRuns/{runId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(runId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(runId)
+        && isValidOmegaRun(incoming(), userId, runId)
+        && incoming().revision == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(runId)
+        && isValidOmegaRun(incoming(), userId, runId)
+        && !(existing().status in ['succeeded', 'cancelled'])
+        && incoming().ownerId == existing().ownerId
+        && incoming().runId == existing().runId
+        && incoming().agentId == existing().agentId
+        && incoming().taskId == existing().taskId
+        && incoming().epochId == existing().epochId
+        && incoming().omegaCreatedAt == existing().omegaCreatedAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().revision == existing().revision + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'phase', 'revision', 'activeClaimId', 'activeClaimExpiresAt',
+          'runRecord', 'runView', 'error', 'omegaUpdatedAt', 'updatedAt'
+        ]);
+      // Preserve terminal/audit runs unless explicitly unlocked by future admin workflow
+      allow delete: if false;
+
+      match /checkpoints/{checkpointId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(runId) && isValidId(checkpointId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(runId)
+          && isValidId(checkpointId)
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/omegaRuns/$(runId))
+          && isValidOmegaCheckpoint(incoming(), userId, runId, checkpointId)
+          && incoming().createdAt == request.time;
+        // Checkpoints are strictly immutable append-only audit records
+        allow update, delete: if false;
+      }
+
+      match /journal/{entryId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(runId) && isValidId(entryId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(runId)
+          && isValidId(entryId)
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/omegaRuns/$(runId))
+          && isValidOmegaJournalEntry(incoming(), userId, runId, entryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(runId)
+          && isValidId(entryId)
+          && exists(/databases/$(database)/documents/users/$(userId)/omegaRuns/$(runId))
+          && isValidOmegaJournalEntry(incoming(), userId, runId, entryId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().runId == existing().runId
+          && incoming().protocol == existing().protocol
+          && incoming().recordId == existing().recordId
+          && incoming().taskId == existing().taskId
+          && incoming().epochId == existing().epochId
+          && incoming().stepId == existing().stepId
+          && incoming().stepKind == existing().stepKind
+          && incoming().idempotencyKey == existing().idempotencyKey
+          && incoming().identityFingerprint == existing().identityFingerprint
+          && incoming().omegaCreatedAt == existing().omegaCreatedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isLegalJournalTransition(existing().status, incoming().status)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'fingerprint', 'result', 'error', 'metadata', 'omegaUpdatedAt', 'updatedAt'
+          ]);
+        // Journal records are idempotent audit entries and cannot be deleted
+        allow delete: if false;
+      }
+    }
   }
 }

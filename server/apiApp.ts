@@ -15,8 +15,10 @@ import type {
 import {
   OMEGA_RECOVERY_AGENT_ID,
   RECOVERY_STEP_IDS,
+  executeStatelessRecovery,
   getInvoiceRecoveryService,
   isValidRecoveryRunId,
+  type HydratedOmegaState,
   type RecoveryStepId,
 } from './invoiceRecoveryAgent.js';
 
@@ -164,6 +166,111 @@ const ApproveRecoveryRequestSchema = z.object({
     }),
   note: z.string().max(400).optional(),
 });
+
+const HydratedCheckpointSchema = z
+  .object({
+    id: z.string().trim().min(1).max(160),
+    status: z.enum([
+      'queued',
+      'running',
+      'paused',
+      'waiting_for_input',
+      'succeeded',
+      'failed',
+      'cancelled',
+    ]),
+    reason: z.string().max(1000),
+    createdAt: z.string().min(4).max(64),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  })
+  .passthrough();
+
+const HydratedJournalRecordSchema = z
+  .object({
+    protocol: z.literal('omega-durable-task-journal-record/v0').optional(),
+    recordId: z.string().min(1).max(160).optional(),
+    taskId: z.string().trim().min(1).max(160),
+    epochId: z.string().trim().min(1).max(160),
+    stepId: z.string().trim().min(1).max(120),
+    idempotencyKey: z.string().trim().min(1).max(200),
+    stepKind: z.enum(['compute', 'activity', 'memory_write']),
+    status: z.enum(['started', 'succeeded', 'failed', 'compensated']),
+    createdAt: z.string().min(4).max(64).optional(),
+    updatedAt: z.string().min(4).max(64).optional(),
+  })
+  .passthrough();
+
+const HydratedRunRecordSchema = z
+  .object({
+    id: z.string().trim().min(3).max(120).refine(isValidRecoveryRunId, {
+      message: 'Invalid hydrated run ID.',
+    }),
+    status: z.enum([
+      'queued',
+      'running',
+      'paused',
+      'waiting_for_input',
+      'succeeded',
+      'failed',
+      'cancelled',
+    ]),
+    checkpoints: z.array(HydratedCheckpointSchema).max(100).default([]),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    createdAt: z.string().min(4).max(64),
+    updatedAt: z.string().min(4).max(64),
+  })
+  .passthrough();
+
+const HydratedStateSchema = z.object({
+  runRecord: HydratedRunRecordSchema,
+  checkpoints: z.array(HydratedCheckpointSchema).max(100).default([]),
+  journalEntries: z.array(HydratedJournalRecordSchema).max(100).default([]),
+});
+
+const StatelessExecuteSchema = z
+  .object({
+    mode: z.enum(['start', 'resume', 'approve']),
+    transactions: z.array(RecoveryTransactionSchema).max(200).optional(),
+    referenceDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'referenceDate must be YYYY-MM-DD.')
+      .optional(),
+    waitForApproval: z.boolean().default(true),
+    interruptAfterStep: z.enum(RECOVERY_STEP_IDS).optional(),
+    sourceLabel: z.string().trim().max(120).optional(),
+    hydratedState: HydratedStateSchema.optional(),
+    claimId: z.string().trim().min(1).max(120).optional(),
+    decisions: z
+      .record(z.string().max(120), z.enum(['pending', 'approved', 'rejected']))
+      .refine((val) => Object.keys(val).length <= 200, {
+        message: 'Too many approval decisions in one request.',
+      })
+      .optional(),
+    note: z.string().max(400).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.mode === 'start' && !val.transactions) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'transactions array is required when starting a run.',
+        path: ['transactions'],
+      });
+    }
+    if ((val.mode === 'resume' || val.mode === 'approve') && !val.hydratedState) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'hydratedState is required to resume or approve a run.',
+        path: ['hydratedState'],
+      });
+    }
+    if (val.mode === 'approve' && !val.decisions) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'decisions map is required when approving a run.',
+        path: ['decisions'],
+      });
+    }
+  });
 
 function makeTraceId(): string {
   return `fi_tr_${crypto.randomBytes(4).toString('hex')}`;
@@ -522,11 +629,16 @@ async function handleAssistantRequest(req: Request, res: Response): Promise<void
 export function createApiApp(): express.Express {
   const app = express();
   const jsonParser = express.json({ limit: '100kb' });
+  const recoveryExecuteJsonParser = express.json({ limit: '512kb' });
 
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     if (req.body !== undefined) {
       next();
+      return;
+    }
+    if (req.path === '/api/omega/recovery/execute') {
+      recoveryExecuteJsonParser(req, res, next);
       return;
     }
     jsonParser(req, res, next);
@@ -802,6 +914,52 @@ export function createApiApp(): express.Express {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to apply approval decisions.';
       res.status(409).json({ error: msg });
+    }
+  });
+
+  // Stateless Firestore-hydrated execution endpoint (zero /tmp or disk writes).
+  // The authenticated client claims a transactional lease in Firestore, hydrates
+  // the persisted run/checkpoints/journal here, executes Omega deterministically,
+  // and commits the returned snapshot inside a fenced Firestore runTransaction.
+  app.post('/api/omega/recovery/execute', async (req, res) => {
+    const parsed = StatelessExecuteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          'Invalid stateless Omega recovery payload.',
+      });
+      return;
+    }
+    try {
+      const result = await executeStatelessRecovery({
+        mode: parsed.data.mode,
+        transactions: parsed.data.transactions,
+        referenceDate: parsed.data.referenceDate,
+        waitForApproval: parsed.data.waitForApproval,
+        interruptAfterStep: parsed.data.interruptAfterStep as RecoveryStepId | undefined,
+        sourceLabel: parsed.data.sourceLabel,
+        hydratedState: parsed.data.hydratedState as unknown as HydratedOmegaState | undefined,
+        claimId: parsed.data.claimId,
+        decisions: parsed.data.decisions,
+        note: parsed.data.note,
+      });
+      res.status(parsed.data.mode === 'start' ? 201 : 200).json(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to execute stateless Omega recovery run.';
+      const status =
+        msg.includes('not found')
+          ? 404
+          : msg.includes('cancelled') ||
+              msg.includes('not awaiting human approval') ||
+              msg.includes('identity') ||
+              msg.includes('transition')
+            ? 409
+            : 500;
+      res.status(status).json({ error: msg });
     }
   });
 

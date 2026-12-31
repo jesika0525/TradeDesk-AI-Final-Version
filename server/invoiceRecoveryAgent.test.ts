@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   InvoiceRecoveryService,
+  executeStatelessRecovery,
   type RecoveryStepId,
 } from './invoiceRecoveryAgent.js';
 import type { Transaction } from '../src/types.js';
@@ -285,5 +286,73 @@ describe('TradeDesk Invoice Recovery Agent (Future AGI Omega)', () => {
     const failedStep = failed.steps.find((s) => s.stepId === 'prioritize_tasks');
     assert.equal(failedStep?.status, 'failed');
     assert.ok(failed.checkpoints.some((cp) => cp.status === 'failed'));
+  });
+
+  it('6. stateless hydration recovers across completely fresh invocations with zero disk or shared memory', async () => {
+    const callCounts: Partial<Record<RecoveryStepId, number>> = {};
+    const recordCall = (stepId: RecoveryStepId) => {
+      callCounts[stepId] = (callCounts[stepId] ?? 0) + 1;
+    };
+
+    // Pass 1: start interrupted at step 3 (simulates Vercel invocation #1)
+    const first = await executeStatelessRecovery({
+      mode: 'start',
+      transactions: SAMPLE_TRANSACTIONS,
+      referenceDate: '2026-12-31',
+      waitForApproval: true,
+      interruptAfterStep: 'identify_overdue',
+      hooks: { onStepExecuted: recordCall },
+    });
+
+    assert.equal(first.run.status, 'paused');
+    assert.equal(first.run.counts.completedSteps, 3);
+    assert.equal(first.persistedSnapshot.journalEntries.length, 3);
+    assert.equal(first.persistedSnapshot.checkpoints.length >= 1, true);
+    assert.equal(first.run.storageEphemeral, false);
+
+    // JSON round-trip simulates Firestore serialization & a fresh serverless instance
+    const serialized = JSON.parse(JSON.stringify(first.persistedSnapshot));
+
+    // Pass 2: resume strictly from serialized snapshot (simulates Vercel invocation #2)
+    const second = await executeStatelessRecovery({
+      mode: 'resume',
+      hydratedState: serialized,
+      hooks: { onStepExecuted: recordCall },
+    });
+
+    assert.equal(second.run.status, 'waiting_for_input');
+    assert.equal(second.run.counts.completedSteps, 5);
+    assert.equal(second.run.lastEpochStats?.replayed, 3);
+    assert.equal(second.run.lastEpochStats?.executed, 2);
+
+    // Steps 1-3 MUST NOT execute a second time
+    assert.equal(callCounts.retrieve_unpaid_invoices, 1);
+    assert.equal(callCounts.analyze_due_dates, 1);
+    assert.equal(callCounts.identify_overdue, 1);
+    assert.equal(callCounts.prioritize_tasks, 1);
+    assert.equal(callCounts.prepare_followup_actions, 1);
+
+    // Pass 3: approve & finalize from fresh serialized snapshot (Vercel invocation #3)
+    const serialized2 = JSON.parse(JSON.stringify(second.persistedSnapshot));
+    const decisions = Object.fromEntries(
+      second.run.followUpActions.map((a) => [a.id, 'approved' as const])
+    );
+    const third = await executeStatelessRecovery({
+      mode: 'approve',
+      hydratedState: serialized2,
+      decisions,
+      note: 'Finalized via stateless Omega hydration',
+      hooks: { onStepExecuted: recordCall },
+    });
+
+    assert.equal(third.run.status, 'succeeded');
+    assert.equal(third.run.counts.completedSteps, 7);
+    assert.equal(third.run.lastEpochStats?.replayed, 5);
+    assert.equal(third.run.lastEpochStats?.executed, 2);
+    assert.equal(third.run.report?.messagesAutoSent, 0);
+    assert.equal(third.run.report?.paymentsProcessed, 0);
+    for (const stepId of Object.keys(callCounts) as RecoveryStepId[]) {
+      assert.equal(callCounts[stepId], 1, `Stateless step "${stepId}" executed more than once!`);
+    }
   });
 });

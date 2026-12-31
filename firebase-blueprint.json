@@ -170,6 +170,132 @@
         "groundingThreshold",
         "updatedAt"
       ]
+    },
+    "OmegaRun": {
+      "title": "OmegaRun",
+      "description": "Durable Future AGI Omega Invoice Recovery Agent run record with atomic revision locking and claim lease fencing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "epochId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "running", "paused", "waiting_for_input", "succeeded", "failed", "cancelled"]
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["prepare", "awaiting_approval", "finalize", "completed", "interrupted", "failed"]
+        },
+        "referenceDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "sourceLabel": { "type": "string", "maxLength": 120 },
+        "waitForApproval": { "type": "boolean" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "activeClaimId": { "type": ["string", "null"], "maxLength": 128 },
+        "activeClaimExpiresAt": { "type": ["string", "null"], "maxLength": 64 },
+        "runRecord": { "type": "object" },
+        "runView": { "type": "object" },
+        "error": { "type": ["string", "null"], "maxLength": 1000 },
+        "omegaCreatedAt": { "type": "string", "format": "date-time" },
+        "omegaUpdatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "runId",
+        "agentId",
+        "taskId",
+        "epochId",
+        "status",
+        "phase",
+        "referenceDate",
+        "sourceLabel",
+        "waitForApproval",
+        "revision",
+        "activeClaimId",
+        "activeClaimExpiresAt",
+        "runRecord",
+        "runView",
+        "omegaCreatedAt",
+        "omegaUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OmegaCheckpoint": {
+      "title": "OmegaCheckpoint",
+      "description": "Immutable append-only Omega durable run checkpoint audit record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "checkpointId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "running", "paused", "waiting_for_input", "succeeded", "failed", "cancelled"]
+        },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "metadata": { "type": "object" },
+        "omegaCreatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "runId",
+        "checkpointId",
+        "status",
+        "reason",
+        "omegaCreatedAt",
+        "createdAt"
+      ]
+    },
+    "OmegaJournalEntry": {
+      "title": "OmegaJournalEntry",
+      "description": "Idempotency-keyed Omega durable task journal record enforcing legal state transitions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "protocol": { "type": "string", "enum": ["omega-durable-task-journal-record/v0"] },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "epochId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "stepId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stepKind": { "type": "string", "enum": ["compute", "activity", "memory_write"] },
+        "status": { "type": "string", "enum": ["started", "succeeded", "failed", "compensated"] },
+        "identityFingerprint": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fingerprint": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "input": {},
+        "result": {},
+        "error": { "type": "string", "maxLength": 1000 },
+        "metadata": { "type": "object" },
+        "omegaCreatedAt": { "type": "string", "format": "date-time" },
+        "omegaUpdatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "runId",
+        "protocol",
+        "recordId",
+        "taskId",
+        "epochId",
+        "stepId",
+        "idempotencyKey",
+        "stepKind",
+        "status",
+        "identityFingerprint",
+        "fingerprint",
+        "omegaCreatedAt",
+        "omegaUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -196,6 +322,18 @@
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/GuardrailPolicy" },
       "description": "Owner-isolated Future AGI guardrail policy configuration."
+    },
+    "/users/{userId}/omegaRuns/{runId}": {
+      "schema": { "$ref": "#/entities/OmegaRun" },
+      "description": "Owner-isolated durable Future AGI Omega invoice recovery runs."
+    },
+    "/users/{userId}/omegaRuns/{runId}/checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/OmegaCheckpoint" },
+      "description": "Immutable append-only Omega durable checkpoints."
+    },
+    "/users/{userId}/omegaRuns/{runId}/journal/{entryId}": {
+      "schema": { "$ref": "#/entities/OmegaJournalEntry" },
+      "description": "Idempotency-keyed Omega durable task journal entries."
     }
   }
 }

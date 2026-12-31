@@ -1,16 +1,27 @@
 import path from 'path';
 import crypto from 'crypto';
 import {
+  DurableRunClaimError,
   DurableRunController,
   FileDurableRunStore,
   FileOmegaDurableTaskJournalStore,
   OmegaRuntime,
   ProviderRegistry,
   ToolRegistry,
+  checkpointDurableRunRecord,
+  createDurableRunRecord,
+  filterOmegaDurableTaskJournalRecords,
+  mergeOmegaDurableTaskJournalRecord,
+  normalizeOmegaDurableTaskJournalRecord,
+  omegaDurableTaskJournalRecordToJson,
+  patchDurableRunRecord,
   planOmegaDurableTaskRecovery,
   runOmegaDurableTaskEpoch,
   summarizeDurableRun,
   type DurableRunCheckpoint,
+  type DurableRunClaimResult,
+  type DurableRunCreate,
+  type DurableRunPatch,
   type DurableRunRecord,
   type DurableRunStatus,
   type DurableRunStore,
@@ -19,6 +30,9 @@ import {
   type ModelProvider,
   type ModelResponse,
   type OmegaDurableTaskEpochReceipt,
+  type OmegaDurableTaskJournalFilter,
+  type OmegaDurableTaskJournalRecord,
+  type OmegaDurableTaskJournalRecordInput,
   type OmegaDurableTaskJournalStore,
   type OmegaDurableTaskRecoveryPlan,
   type OmegaDurableTaskStepDefinition,
@@ -1325,4 +1339,270 @@ export function getInvoiceRecoveryService(): InvoiceRecoveryService {
     sharedService = new InvoiceRecoveryService();
   }
   return sharedService;
+}
+
+// =============================================================================
+// Stateless Firestore-Hydrated Omega Execution
+// =============================================================================
+// Uses official Omega record/journal transition helpers (`createDurableRunRecord`,
+// `patchDurableRunRecord`, `checkpointDurableRunRecord`,
+// `normalizeOmegaDurableTaskJournalRecord`, `mergeOmegaDurableTaskJournalRecord`,
+// `filterOmegaDurableTaskJournalRecords`) strictly in memory per request so zero
+// files are written to `/tmp` or local disk.
+
+export interface HydratedOmegaState {
+  readonly runRecord: DurableRunRecord;
+  readonly checkpoints: readonly DurableRunCheckpoint[];
+  readonly journalEntries: readonly OmegaDurableTaskJournalRecord[];
+}
+
+export interface StatelessRecoveryExecuteInput {
+  readonly mode: 'start' | 'resume' | 'approve';
+  readonly transactions?: readonly Transaction[] | readonly RecoveryInvoiceInput[];
+  readonly referenceDate?: string;
+  readonly waitForApproval?: boolean;
+  readonly interruptAfterStep?: RecoveryStepId;
+  readonly sourceLabel?: string;
+  readonly hydratedState?: HydratedOmegaState;
+  readonly claimId?: string;
+  readonly decisions?: Record<string, RecoveryDecision>;
+  readonly note?: string;
+  readonly hooks?: RecoveryAgentHooks;
+}
+
+export interface StatelessRecoveryExecuteResult {
+  readonly run: RecoveryRunView;
+  readonly persistedSnapshot: HydratedOmegaState;
+  readonly claimId?: string;
+}
+
+function deepCloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function mergeCheckpoints(
+  existing: readonly DurableRunCheckpoint[],
+  incoming: readonly DurableRunCheckpoint[]
+): DurableRunCheckpoint[] {
+  const byId = new Map<string, DurableRunCheckpoint>();
+  for (const cp of existing) {
+    byId.set(cp.id, cp);
+  }
+  for (const cp of incoming) {
+    if (!byId.has(cp.id)) {
+      byId.set(cp.id, cp);
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export class SeedableDurableRunStore implements DurableRunStore {
+  private readonly records = new Map<string, DurableRunRecord>();
+
+  constructor(initial?: {
+    runRecord: DurableRunRecord;
+    checkpoints?: readonly DurableRunCheckpoint[];
+  }) {
+    if (initial) {
+      const mergedCheckpoints = mergeCheckpoints(
+        initial.runRecord.checkpoints ?? [],
+        initial.checkpoints ?? []
+      );
+      this.records.set(initial.runRecord.id, {
+        ...deepCloneJson(initial.runRecord),
+        checkpoints: deepCloneJson(mergedCheckpoints),
+      });
+    }
+  }
+
+  async create(run: DurableRunCreate): Promise<DurableRunRecord> {
+    const record = createDurableRunRecord(run);
+    this.records.set(record.id, deepCloneJson(record));
+    return deepCloneJson(record);
+  }
+
+  async get(id: string): Promise<DurableRunRecord | undefined> {
+    const found = this.records.get(id);
+    return found ? deepCloneJson(found) : undefined;
+  }
+
+  async list(status?: DurableRunStatus): Promise<DurableRunRecord[]> {
+    const values = [...this.records.values()];
+    const filtered = status ? values.filter((r) => r.status === status) : values;
+    return filtered.map((r) => deepCloneJson(r));
+  }
+
+  async update(id: string, patch: DurableRunPatch): Promise<DurableRunRecord> {
+    const current = this.records.get(id);
+    if (!current) {
+      throw new Error(`Durable run "${id}" not found in hydrated store.`);
+    }
+    const next = patchDurableRunRecord(current, patch);
+    this.records.set(id, deepCloneJson(next));
+    return deepCloneJson(next);
+  }
+
+  async checkpoint(
+    id: string,
+    checkpoint: Omit<DurableRunCheckpoint, 'id' | 'createdAt'>
+  ): Promise<DurableRunRecord> {
+    const current = this.records.get(id);
+    if (!current) {
+      throw new Error(`Durable run "${id}" not found in hydrated store.`);
+    }
+    const next = checkpointDurableRunRecord(current, checkpoint);
+    this.records.set(id, deepCloneJson(next));
+    return deepCloneJson(next);
+  }
+
+  async claim(
+    id: string,
+    patch: DurableRunPatch,
+    expectedStatus?: DurableRunStatus
+  ): Promise<DurableRunClaimResult> {
+    const current = this.records.get(id);
+    if (!current) {
+      throw new Error(`Durable run "${id}" not found in hydrated store.`);
+    }
+    if (
+      current.status === 'running' ||
+      current.status === 'succeeded' ||
+      current.status === 'cancelled' ||
+      (expectedStatus !== undefined && current.status !== expectedStatus)
+    ) {
+      throw new DurableRunClaimError(id, current.status);
+    }
+    const claimed = patchDurableRunRecord(current, {
+      ...patch,
+      status: patch.status ?? 'running',
+    });
+    this.records.set(id, deepCloneJson(claimed));
+    return {
+      previous: deepCloneJson(current),
+      claimed: deepCloneJson(claimed),
+    };
+  }
+
+  exportSnapshot(id: string): {
+    runRecord: DurableRunRecord;
+    checkpoints: DurableRunCheckpoint[];
+  } {
+    const record = this.records.get(id);
+    if (!record) {
+      throw new Error(`Durable run "${id}" not found in hydrated store.`);
+    }
+    return {
+      runRecord: deepCloneJson(record),
+      checkpoints: deepCloneJson([...record.checkpoints]),
+    };
+  }
+}
+
+export class SeedableOmegaJournalStore implements OmegaDurableTaskJournalStore {
+  private readonly records = new Map<string, OmegaDurableTaskJournalRecord>();
+
+  constructor(initial: readonly OmegaDurableTaskJournalRecord[] = []) {
+    for (const raw of initial) {
+      const normalized = normalizeOmegaDurableTaskJournalRecord(raw);
+      const current = this.records.get(normalized.idempotencyKey);
+      const merged = mergeOmegaDurableTaskJournalRecord(current, normalized);
+      this.records.set(merged.idempotencyKey, omegaDurableTaskJournalRecordToJson(merged));
+    }
+  }
+
+  async save(
+    input: OmegaDurableTaskJournalRecordInput | OmegaDurableTaskJournalRecord
+  ): Promise<OmegaDurableTaskJournalRecord> {
+    const normalized = normalizeOmegaDurableTaskJournalRecord(input);
+    const current = this.records.get(normalized.idempotencyKey);
+    const merged = mergeOmegaDurableTaskJournalRecord(current, normalized);
+    const stored = omegaDurableTaskJournalRecordToJson(merged);
+    this.records.set(stored.idempotencyKey, deepCloneJson(stored));
+    return deepCloneJson(stored);
+  }
+
+  async get(idempotencyKey: string): Promise<OmegaDurableTaskJournalRecord | undefined> {
+    const found = this.records.get(idempotencyKey);
+    return found ? deepCloneJson(found) : undefined;
+  }
+
+  async list(filter?: OmegaDurableTaskJournalFilter): Promise<OmegaDurableTaskJournalRecord[]> {
+    const filtered = filterOmegaDurableTaskJournalRecords(
+      [...this.records.values()],
+      filter
+    );
+    return filtered.map((r) => deepCloneJson(r));
+  }
+
+  exportAll(): OmegaDurableTaskJournalRecord[] {
+    return [...this.records.values()]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((r) => deepCloneJson(r));
+  }
+}
+
+const FIRESTORE_STORAGE_LABEL = 'Firebase Firestore (atomic runTransaction)';
+
+export async function executeStatelessRecovery(
+  input: StatelessRecoveryExecuteInput
+): Promise<StatelessRecoveryExecuteResult> {
+  const runStore = new SeedableDurableRunStore(
+    input.hydratedState
+      ? {
+          runRecord: input.hydratedState.runRecord,
+          checkpoints: input.hydratedState.checkpoints,
+        }
+      : undefined
+  );
+  const journalStore = new SeedableOmegaJournalStore(
+    input.hydratedState?.journalEntries ?? []
+  );
+
+  const service = new InvoiceRecoveryService({
+    runStore,
+    journalStore,
+    baseDir: 'firestore://omegaRuns',
+    ephemeral: false,
+    storageLabel: FIRESTORE_STORAGE_LABEL,
+    hooks: input.hooks,
+  });
+
+  let run: RecoveryRunView;
+  if (input.mode === 'start') {
+    run = await service.startRun({
+      transactions: input.transactions ?? [],
+      referenceDate: input.referenceDate,
+      waitForApproval: input.waitForApproval,
+      interruptAfterStep: input.interruptAfterStep,
+      sourceLabel: input.sourceLabel ?? 'Firebase Workspace Ledger',
+    });
+  } else if (input.mode === 'resume') {
+    const runId = input.hydratedState?.runRecord.id;
+    if (!runId) {
+      throw new Error('hydratedState.runRecord is required to resume a durable run.');
+    }
+    run = await service.resumeRun(runId);
+  } else {
+    const runId = input.hydratedState?.runRecord.id;
+    if (!runId) {
+      throw new Error('hydratedState.runRecord is required to approve a durable run.');
+    }
+    run = await service.approveRun(runId, {
+      decisions: input.decisions ?? {},
+      note: input.note,
+    });
+  }
+
+  const exportedRun = runStore.exportSnapshot(run.runId);
+  const exportedJournal = journalStore.exportAll();
+
+  return {
+    run,
+    persistedSnapshot: {
+      runRecord: exportedRun.runRecord,
+      checkpoints: exportedRun.checkpoints,
+      journalEntries: exportedJournal,
+    },
+    claimId: input.claimId,
+  };
 }

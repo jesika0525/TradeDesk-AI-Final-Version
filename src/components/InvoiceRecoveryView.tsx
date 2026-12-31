@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Database,
   FileCheck2,
   PauseCircle,
   Play,
@@ -17,11 +18,19 @@ import type {
   RecoveryStatusResponse,
   Transaction,
 } from '../types';
+import {
+  approveFirestoreOmegaRun,
+  listFirestoreOmegaRuns,
+  resumeFirestoreOmegaRun,
+  startFirestoreOmegaRun,
+} from '../lib/omegaFirestoreClient';
 import { formatCurrency } from '../utils/businessMetrics';
 
 interface InvoiceRecoveryViewProps {
   transactions: Transaction[];
   hasCloudUser: boolean;
+  userId: string | null;
+  onSignIn: () => void;
 }
 
 const STATUS_META: Record<
@@ -92,6 +101,8 @@ function stepBadge(status: string) {
 export function InvoiceRecoveryView({
   transactions,
   hasCloudUser,
+  userId,
+  onSignIn,
 }: InvoiceRecoveryViewProps) {
   const [statusInfo, setStatusInfo] = useState<RecoveryStatusResponse | null>(null);
   const [runs, setRuns] = useState<RecoveryRunView[]>([]);
@@ -102,6 +113,7 @@ export function InvoiceRecoveryView({
   const [decisions, setDecisions] = useState<Record<string, RecoveryDecision>>({});
   const [approvalNote, setApprovalNote] = useState('');
 
+  const usingFirestore = Boolean(userId);
   const unpaidPreview = transactions.filter(
     (t) => t.type === 'Income' && (t.status === 'Pending' || t.status === 'Overdue')
   );
@@ -109,22 +121,35 @@ export function InvoiceRecoveryView({
 
   const fetchState = useCallback(async (keepSelection?: string) => {
     setError('');
+    setLoading(true);
     try {
-      const [statusRes, runsRes] = await Promise.all([
-        fetch('/api/omega/recovery/status'),
-        fetch('/api/omega/recovery/runs'),
-      ]);
-      if (statusRes.ok) {
-        const sData = (await statusRes.json()) as RecoveryStatusResponse;
-        setStatusInfo(sData);
+      const statusPromise = fetch('/api/omega/recovery/status')
+        .then((res) => (res.ok ? (res.json() as Promise<RecoveryStatusResponse>) : null))
+        .catch(() => null);
+
+      let list: RecoveryRunView[] = [];
+      if (userId) {
+        const [sData, firestoreRuns] = await Promise.all([
+          statusPromise,
+          listFirestoreOmegaRuns(userId),
+        ]);
+        if (sData) setStatusInfo(sData);
+        list = firestoreRuns;
+      } else {
+        const [sData, runsRes] = await Promise.all([
+          statusPromise,
+          fetch('/api/omega/recovery/runs'),
+        ]);
+        if (sData) setStatusInfo(sData);
+        if (!runsRes.ok) {
+          const errData = (await runsRes.json().catch(() => ({}))) as { error?: string };
+          setError(errData.error || 'Unable to load Omega recovery runs.');
+          return;
+        }
+        const rData = (await runsRes.json()) as { runs?: RecoveryRunView[] };
+        list = Array.isArray(rData.runs) ? rData.runs : [];
       }
-      if (!runsRes.ok) {
-        const errData = (await runsRes.json().catch(() => ({}))) as { error?: string };
-        setError(errData.error || 'Unable to load Omega recovery runs.');
-        return;
-      }
-      const rData = (await runsRes.json()) as { runs?: RecoveryRunView[] };
-      const list = Array.isArray(rData.runs) ? rData.runs : [];
+
       setRuns(list);
       if (keepSelection && list.some((r) => r.runId === keepSelection)) {
         setSelectedRunId(keepSelection);
@@ -132,13 +157,19 @@ export function InvoiceRecoveryView({
         setSelectedRunId((prev) =>
           prev && list.some((r) => r.runId === prev) ? prev : list[0].runId
         );
+      } else {
+        setSelectedRunId(null);
       }
-    } catch {
-      setError('Unable to reach the Omega recovery API endpoint.');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach the Omega recovery storage backend.';
+      setError(msg);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     void fetchState();
@@ -158,25 +189,40 @@ export function InvoiceRecoveryView({
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/omega/recovery/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let created: RecoveryRunView;
+      if (userId) {
+        created = await startFirestoreOmegaRun(userId, {
           transactions,
           waitForApproval: true,
           interruptAfterStep: interruptDemo ? 'identify_overdue' : undefined,
-          sourceLabel: hasCloudUser ? 'Firebase Workspace Ledger' : 'Demo Workspace Ledger',
-        }),
-      });
-      const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
-      if (!response.ok || !data.run) {
-        setError(data.error || 'Failed to start Invoice Recovery Agent run.');
-        return;
+          sourceLabel: 'Firebase Workspace Ledger',
+        });
+      } else {
+        const response = await fetch('/api/omega/recovery/runs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            transactions,
+            waitForApproval: true,
+            interruptAfterStep: interruptDemo ? 'identify_overdue' : undefined,
+            sourceLabel: hasCloudUser ? 'Firebase Workspace Ledger' : 'Local Demo Workspace Ledger',
+          }),
+        });
+        const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
+        if (!response.ok || !data.run) {
+          setError(data.error || 'Failed to start Invoice Recovery Agent run.');
+          return;
+        }
+        created = data.run;
       }
-      setRuns((prev) => [data.run!, ...prev.filter((r) => r.runId !== data.run!.runId)]);
-      setSelectedRunId(data.run.runId);
-    } catch {
-      setError('Network error while starting Omega durable run.');
+      setRuns((prev) => [created, ...prev.filter((r) => r.runId !== created.runId)]);
+      setSelectedRunId(created.runId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while starting Omega durable run.'
+      );
     } finally {
       setBusy(false);
     }
@@ -187,18 +233,28 @@ export function InvoiceRecoveryView({
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(`/api/omega/recovery/runs/${encodeURIComponent(runId)}/resume`, {
-        method: 'POST',
-      });
-      const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
-      if (!response.ok || !data.run) {
-        setError(data.error || 'Failed to resume interrupted run.');
-        return;
+      let updated: RecoveryRunView;
+      if (userId) {
+        updated = await resumeFirestoreOmegaRun(userId, runId);
+      } else {
+        const response = await fetch(`/api/omega/recovery/runs/${encodeURIComponent(runId)}/resume`, {
+          method: 'POST',
+        });
+        const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
+        if (!response.ok || !data.run) {
+          setError(data.error || 'Failed to resume interrupted run.');
+          return;
+        }
+        updated = data.run;
       }
-      setRuns((prev) => prev.map((r) => (r.runId === data.run!.runId ? data.run! : r)));
-      setSelectedRunId(data.run.runId);
-    } catch {
-      setError('Network error while resuming Omega durable run.');
+      setRuns((prev) => prev.map((r) => (r.runId === updated.runId ? updated : r)));
+      setSelectedRunId(updated.runId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while resuming Omega durable run.'
+      );
     } finally {
       setBusy(false);
     }
@@ -209,24 +265,39 @@ export function InvoiceRecoveryView({
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(`/api/omega/recovery/runs/${encodeURIComponent(runId)}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let updated: RecoveryRunView;
+      if (userId) {
+        updated = await approveFirestoreOmegaRun(
+          userId,
+          runId,
           decisions,
-          note: approvalNote.trim() || undefined,
-        }),
-      });
-      const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
-      if (!response.ok || !data.run) {
-        setError(data.error || 'Failed to submit human approval decisions.');
-        return;
+          approvalNote.trim() || undefined
+        );
+      } else {
+        const response = await fetch(`/api/omega/recovery/runs/${encodeURIComponent(runId)}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            decisions,
+            note: approvalNote.trim() || undefined,
+          }),
+        });
+        const data = (await response.json()) as { run?: RecoveryRunView; error?: string };
+        if (!response.ok || !data.run) {
+          setError(data.error || 'Failed to submit human approval decisions.');
+          return;
+        }
+        updated = data.run;
       }
-      setRuns((prev) => prev.map((r) => (r.runId === data.run!.runId ? data.run! : r)));
-      setSelectedRunId(data.run.runId);
+      setRuns((prev) => prev.map((r) => (r.runId === updated.runId ? updated : r)));
+      setSelectedRunId(updated.runId);
       setApprovalNote('');
-    } catch {
-      setError('Network error while finalizing recovery report.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while finalizing recovery report.'
+      );
     } finally {
       setBusy(false);
     }
@@ -255,8 +326,13 @@ export function InvoiceRecoveryView({
             Progress is journaled per step for crash-safe resumption. Consequential actions pause for human approval — no messages are sent and no payments are processed automatically.
           </p>
           <p className="text-xs text-[#8193AC]">
-            Guardrail separation: Draft screening uses TradeDesk&apos;s local guardrail rubric; Omega handles durable runs, step journaling, and approval checkpoints.
-            {statusInfo?.storageLabel ? ` Storage: ${statusInfo.storageLabel}.` : ''}
+            Guardrail separation: Draft screening uses TradeDesk&apos;s local guardrail rubric; Omega handles durable runs, step journaling, and approval checkpoints.{' '}
+            Storage:{' '}
+            {usingFirestore
+              ? 'Firebase Firestore (atomic runTransaction + lease fencing).'
+              : statusInfo?.storageLabel
+                ? `Local Demo Mode — ${statusInfo.storageLabel}.`
+                : 'Local Demo Mode.'}
           </p>
         </div>
 
@@ -291,15 +367,34 @@ export function InvoiceRecoveryView({
         </div>
       </section>
 
-      {statusInfo?.storageEphemeral && (
+      {usingFirestore ? (
         <div
           role="status"
-          className="px-4 py-3 text-xs text-[#FCD34D] bg-[#451A03]/40 border border-[#92400E]/60 rounded-md flex items-start gap-2"
+          className="px-4 py-3 text-xs text-[#6EE7B7] bg-[#064E3B]/35 border border-[#059669]/50 rounded-md flex items-start gap-2"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <Database className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>
-            Running on Vercel serverless storage (ephemeral <span className="font-mono">/tmp</span>). Durable runs survive warm invocations on the same instance, not cold starts or redeploys.
+            Durable recovery persistence is active in <span className="font-mono">Firebase Firestore</span> with atomic <span className="font-mono">runTransaction</span> lease locking, append-only checkpoints, and idempotent step journals. Runs survive server restarts and new serverless instances.
           </span>
+        </div>
+      ) : (
+        <div
+          role="status"
+          className="px-4 py-3 text-xs text-[#FCD34D] bg-[#451A03]/40 border border-[#92400E]/60 rounded-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Signed out — running in local demo mode ({statusInfo?.storageLabel ?? 'ephemeral server file store'}). Sign in with Google to save durable runs, checkpoints, and journals in Firebase Firestore across restarts and serverless instances.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="px-3 py-1.5 text-xs font-medium text-[#0B0F17] bg-[#FBBF24] hover:bg-[#F59E0B] rounded-md whitespace-nowrap shrink-0 transition-colors"
+          >
+            Sign in for Firestore sync
+          </button>
         </div>
       )}
 

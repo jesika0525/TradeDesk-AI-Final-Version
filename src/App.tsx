@@ -235,6 +235,8 @@ function TradeDeskShell() {
                 <InvoiceRecoveryView
                   transactions={store.transactions}
                   hasCloudUser={Boolean(store.user)}
+                  userId={store.user?.uid ?? null}
+                  onSignIn={() => void store.signInWithGoogle()}
                 />
               )}
 
